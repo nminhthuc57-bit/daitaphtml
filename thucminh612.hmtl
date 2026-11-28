@@ -1,0 +1,200 @@
+
+from flask import Flask, render_template, request, redirect, url_for
+import sqlite3
+from datetime import datetime
+import os
+
+app = Flask(__name__)
+DB = "notes.db"
+
+
+# Kết nối database
+def get_db():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+# Khởi tạo dữ liệu
+def init_db():
+    conn = get_db()
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            category TEXT,
+            created_at TEXT
+        )
+    """)
+
+    count = conn.execute(
+        "SELECT COUNT(*) FROM notes"
+    ).fetchone()[0]
+
+    if count == 0:
+        samples = [
+            ("Học Python", "Ôn tập biến và kiểu dữ liệu.", "Học tập", "2026-11-24"),
+            ("Bài tập C++", "Luyện vòng lặp for và while.", "Học tập", "2026-11-24"),
+            ("Kế hoạch học tập", "Hoàn thành bài tập CNTT.", "Cá nhân", "2026-11-25"),
+            ("Học HTML", "Tìm hiểu các thẻ HTML cơ bản.", "Học tập", "2026-11-25"),
+            ("Đọc sách", "Đọc sách kỹ năng 30 phút.", "Cá nhân", "2026-11-26"),
+            ("Học Excel", "Ôn tập hàm IF và SUMIF.", "Học tập", "2026-11-26"),
+            ("Mục tiêu tuần", "Hoàn thành bài thực hành.", "Công việc", "2026-11-27"),
+            ("Tìm hiểu Flask", "Xây dựng website Python.", "Học tập", "2026-11-27"),
+            ("Kế hoạch cuối tuần", "Ôn tập kiến thức đã học.", "Cá nhân", "2026-11-28"),
+            ("Ý tưởng website", "Phát triển ứng dụng ghi chú.", "Công việc", "2026-11-28")
+        ]
+
+        conn.executemany("""
+            INSERT INTO notes
+            (title, content, category, created_at)
+            VALUES (?, ?, ?, ?)
+        """, samples)
+
+    conn.commit()
+    conn.close()
+
+
+# Trang chủ
+@app.route("/")
+def index():
+    keyword = request.args.get("q", "")
+
+    conn = get_db()
+
+    notes = conn.execute("""
+        SELECT * FROM notes
+        WHERE title LIKE ? OR content LIKE ?
+        ORDER BY id DESC
+    """, (f"%{keyword}%", f"%{keyword}%")).fetchall()
+
+    total = conn.execute(
+        "SELECT COUNT(*) FROM notes"
+    ).fetchone()[0]
+
+    conn.close()
+
+    return render_template(
+        "index.html",
+        notes=notes,
+        total=total,
+        keyword=keyword
+    )
+
+
+# Thêm ghi chú
+@app.route("/add", methods=["POST"])
+def add():
+    title = request.form.get("title", "").strip()
+    content = request.form.get("content", "").strip()
+    category = request.form.get("category", "Cá nhân")
+
+    if title and content:
+        conn = get_db()
+        conn.execute("""
+            INSERT INTO notes
+            (title, content, category, created_at)
+            VALUES (?, ?, ?, ?)
+        """, (
+            title,
+            content,
+            category,
+            datetime.now().strftime("%Y-%m-%d")
+        ))
+        conn.commit()
+        conn.close()
+
+    return redirect(url_for("index"))
+
+
+# Sửa ghi chú
+@app.route("/edit/<int:id>", methods=["GET", "POST"])
+def edit(id):
+    conn = get_db()
+
+    note = conn.execute(
+        "SELECT * FROM notes WHERE id=?", (id,)
+    ).fetchone()
+
+    if note is None:
+        conn.close()
+        return "Không tìm thấy ghi chú", 404
+
+    if request.method == "POST":
+        conn.execute("""
+            UPDATE notes
+            SET title=?, content=?, category=?
+            WHERE id=?
+        """, (
+            request.form["title"],
+            request.form["content"],
+            request.form["category"],
+            id
+        ))
+
+        conn.commit()
+        conn.close()
+        return redirect(url_for("index"))
+
+    conn.close()
+    return render_template("edit.html", note=note)
+
+
+# Xóa ghi chú
+@app.route("/delete/<int:id>", methods=["POST"])
+def delete(id):
+    conn = get_db()
+    conn.execute("DELETE FROM notes WHERE id=?", (id,))
+    conn.commit()
+    conn.close()
+
+    return redirect(url_for("index"))
+
+
+# AI tóm tắt ghi chú
+@app.route("/ai/<int:id>")
+def ai_summary(id):
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        return "Chưa cấu hình API Key Google Gemini.", 400
+
+    conn = get_db()
+    note = conn.execute(
+        "SELECT * FROM notes WHERE id=?", (id,)
+    ).fetchone()
+    conn.close()
+
+    if note is None:
+        return "Không tìm thấy ghi chú", 404
+
+    try:
+        from google import genai
+
+        client = genai.Client(api_key=api_key)
+
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=(
+                "Hãy tóm tắt nội dung sau bằng tiếng Việt, "
+                "ngắn gọn và dễ hiểu:\n"
+                + note["title"] + "\n"
+                + note["content"]
+            )
+        )
+
+        return render_template(
+            "summary.html",
+            note=note,
+            summary=response.text
+        )
+
+    except Exception as e:
+        return "Lỗi AI: " + str(e), 500
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
